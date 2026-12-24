@@ -1,0 +1,335 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Virtual UM66T</title>
+<style>
+  body { font: 14px/1.4 ui-monospace, Menlo, Consolas, monospace; background: #1b1d1a; color: #d8e0c8; margin: 0; padding: 1.5rem; }
+  h1 { font-size: 1.3rem; margin: 0 0 .25rem; color: #f0d060; }
+  p.sub { margin: 0 0 1rem; color: #8a9480; }
+  .chip { display: inline-flex; align-items: center; gap: .6rem; background: #111; border: 1px solid #333; border-radius: 4px; padding: .5rem .8rem; margin-bottom: 1rem; }
+  .chip .body { width: 46px; height: 26px; background: #222; border-radius: 13px 13px 3px 3px; position: relative; }
+  .chip .led { width: 10px; height: 10px; border-radius: 50%; background: #400; box-shadow: none; }
+  .chip .led.on { background: #f33; box-shadow: 0 0 8px #f33; }
+  .controls { display: flex; flex-wrap: wrap; gap: 1rem; align-items: center; margin-bottom: 1rem; }
+  button { font: inherit; background: #2c3a24; color: #e8f0d8; border: 1px solid #4c6a3c; border-radius: 3px; padding: .35rem .9rem; cursor: pointer; }
+  button:hover { background: #3a4c2e; }
+  label { color: #aab49c; }
+  input[type=range] { vertical-align: middle; }
+  .now { font-size: 1.1rem; color: #f0d060; min-height: 1.5em; margin-bottom: .5rem; }
+  canvas { display: block; background: #0d0f0c; border: 1px solid #333; margin-bottom: 1rem; width: 100%; max-width: 900px; height: 80px; }
+  .cols { display: flex; flex-wrap: wrap; gap: 1.5rem; align-items: flex-start; }
+  table { border-collapse: collapse; }
+  td, th { padding: 1px 8px; text-align: left; white-space: nowrap; }
+  th { color: #8a9480; font-weight: normal; border-bottom: 1px solid #333; }
+  tr.cur td { background: #f0d060; color: #111; }
+  td.song { color: #7fb0e0; }
+  .rom { max-height: 70vh; overflow-y: auto; border: 1px solid #333; }
+  textarea { font: 12px ui-monospace, Menlo, monospace; width: 100%; max-width: 900px; height: 14rem; background: #0d0f0c; color: #cfd8bf; border: 1px solid #333; }
+  details { margin-top: 1rem; }
+  .err { color: #f77; }
+  footer { margin-top: 1.5rem; color: #6c7462; font-size: 12px; }
+</style>
+</head>
+<body>
+<h1>Virtual UM66T</h1>
+<p class="sub">An emulator for the UM66T melody chip. It plays a reconstructed melody ROM with the chip's 32768 Hz clock and divider.</p>
+
+<div class="chip"><div class="body"></div><div class="led" id="led"></div><span id="state">stopped</span></div>
+
+<div class="controls">
+  <button id="play">Play</button>
+  <button id="stop">Stop</button>
+  <label><input type="checkbox" id="loop" checked> loop</label>
+  <label><input type="checkbox" id="gap" checked> note gap</label>
+  <label>eighth note <input type="range" id="tempo" min="80" max="400" value="180"> <span id="tempoVal">180</span> ms</label>
+  <label>volume <input type="range" id="vol" min="0" max="100" value="25"></label>
+</div>
+
+<div class="now" id="now">&nbsp;</div>
+<canvas id="scope" width="900" height="80"></canvas>
+
+<div class="cols">
+  <div class="rom"><table id="romTable"><thead><tr><th>word</th><th>bits</th><th>pitch</th><th>note</th><th>dur</th><th>N</th><th>Hz</th><th>song</th></tr></thead><tbody></tbody></table></div>
+  <div>
+    <table id="scaleTable"><thead><tr><th>code</th><th>note</th><th>start</th><th>N</th><th>Hz</th></tr></thead><tbody></tbody></table>
+  </div>
+</div>
+
+<h2 style="font-size:1rem;color:#f0d060;margin:1.2rem 0 .3rem">Paste a ROM dump</h2>
+<p class="sub">Paste a dump here and it plays. Word lines look like "w01: 011100". If the dump has no scale ROM, the default scale is used.</p>
+<textarea id="dump" spellcheck="false"></textarea><br>
+<button id="load">Load and play</button> <button id="reset">Restore default ROM</button> <span id="loadMsg"></span>
+
+<footer>
+  ROM data: reconstruction based on Ken Shirriff, "Reverse-engineering a tiny 1980s chip that plays Christmas tunes".
+  Word = 6 bits: 4-bit pitch code + 2-bit duration (00 = eighth, 01 = quarter, 10 = half). Pitch code 0001 = start/loop.
+  Tone: square wave, f = 32768 / N.
+</footer>
+
+<script id="romText" type="text/plain">
+  w00: 000100  START/loop code
+  w01: 011100  E5  eighth                  Jingle Bells
+  w02: 011100  E5  eighth
+  w03: 011101  E5  quarter
+  w04: 011100  E5  eighth
+  w05: 011100  E5  eighth
+  w06: 011101  E5  quarter
+  w07: 011100  E5  eighth
+  w08: 100100  G5  eighth
+  w09: 010100  C5  eighth
+  w10: 011000  D5  eighth
+  w11: 011110  E5  half
+  w12: 100000  F5  eighth
+  w13: 100000  F5  eighth
+  w14: 100000  F5  eighth
+  w15: 100001  F5  quarter
+  w16: 100000  F5  eighth
+  w17: 011100  E5  eighth
+  w18: 011101  E5  quarter
+  w19: 011100  E5  eighth
+  w20: 011000  D5  eighth
+  w21: 011001  D5  quarter
+  w22: 011100  E5  eighth
+  w23: 011001  D5  quarter
+  w24: 100110  G5  half
+
+  w25: 001000  G4  eighth                  Santa Claus Is Coming to Town
+  w26: 001000  G4  eighth
+  w27: 011100  E5  eighth
+  w28: 100000  F5  eighth
+  w29: 100101  G5  quarter
+  w30: 001100  A4  eighth
+  w31: 001100  A4  eighth
+  w32: 100000  F5  eighth
+  w33: 100100  G5  eighth
+  w34: 101001  A5  quarter
+  w35: 010000  B4  eighth
+  w36: 010000  B4  eighth
+  w37: 100100  G5  eighth
+  w38: 101000  A5  eighth
+  w39: 101101  B5  quarter
+  w40: 110010  C6  half
+
+  w41: 010101  C5  quarter                 We Wish You a Merry Christmas
+  w42: 100000  F5  eighth
+  w43: 100000  F5  eighth
+  w44: 100100  G5  eighth
+  w45: 100000  F5  eighth
+  w46: 011100  E5  eighth
+  w47: 011001  D5  quarter
+  w48: 011001  D5  quarter
+  w49: 010101  C5  quarter
+  w50: 100000  F5  eighth
+  w51: 100000  F5  eighth
+  w52: 100100  G5  eighth
+  w53: 100000  F5  eighth
+  w54: 011100  E5  eighth
+  w55: 011101  E5  quarter
+  w56: 011101  E5  quarter
+  w57: 100100  G5  eighth
+  w58: 100100  G5  eighth
+  w59: 101000  A5  eighth
+  w60: 100100  G5  eighth
+  w61: 100000  F5  eighth
+  w62: 011110  E5  half
+  w63: 000100  START/loop code             (loop back)
+
+  Scale ROM (reconstructed; N = LFSR shifts, f = 32768/N):
+    code  note     start    N    f_out  cents off
+  000010    G4 1001010   84   390.1      -8.4
+  000011    A4 0000101   74   442.8     +11.0
+  000100    B4 0100011   66   496.5      +9.1
+  000101    C5 0100100   63   520.1     -10.4
+  000110    D5 0110110   56   585.1      -6.5
+  000111    E5 1011010   50   655.4     -10.3
+  001000    F5 1111011   47   697.2      -3.1
+  001001    G5 0011011   42   780.2      -8.4
+  001010    A5 1011000   37   885.6     +11.0
+  001011    B5 0100101   33   993.0      +9.1
+  001100    C6 1101001   31  1057.0     +17.3
+</script>
+
+<script>
+const CLOCK = 32768;            // chip oscillator, Hz
+const START_CODE = 0b0001;      // pitch code for start/loop
+const DUR_UNITS = [1, 2, 4];    // 00 eighth, 01 quarter, 10 half
+const DUR_NAMES = ["eighth", "quarter", "half", "?"];
+
+let DEFAULT_SCALE = null;
+let rom = [];    // [{addr, bits, pitch, dur, song}]
+let scale = {};  // pitch code -> {note, start, n}
+let ctx = null, src = null, gain = null, schedule = [], startTime = 0, songLen = 0, raf = 0;
+
+const $ = id => document.getElementById(id);
+
+function parse(text) {
+  const words = [], sc = {};
+  let song = "";
+  for (const line of text.split("\n")) {
+    let m = line.match(/^\s*w(\d+):\s*([01]{6})\s*(.*)$/);
+    if (m) {
+      const v = parseInt(m[2], 2);
+      const rest = m[3].replace(/^(START\/loop code|[A-G]\d\s+\w+)\s*/, "").trim();
+      if (rest && !rest.startsWith("(")) song = rest;
+      words[parseInt(m[1], 10)] = { addr: parseInt(m[1], 10), bits: m[2], pitch: v >> 2, dur: v & 3, song: rest && !rest.startsWith("(") ? rest : "" };
+      continue;
+    }
+    m = line.match(/^\s*([01]{6})\s+([A-G]\d)\s+([01]{7})\s+(\d+)/);
+    if (m) sc[parseInt(m[1], 2)] = { note: m[2], start: m[3], n: parseInt(m[4], 10) };
+  }
+  if (!words.length) throw new Error("No ROM words found. Each word line must look like 'w01: 011100'.");
+  for (let i = 0; i < words.length; i++) if (!words[i]) throw new Error("Word w" + i + " is missing.");
+  if (!Object.keys(sc).length && DEFAULT_SCALE) Object.assign(sc, DEFAULT_SCALE);
+  for (const w of words) if (w.pitch !== START_CODE && !sc[w.pitch]) throw new Error("Word w" + w.addr + " uses pitch code " + w.pitch + ", which is not in the scale ROM.");
+  return { words, sc };
+}
+
+function renderTables() {
+  const tb = $("romTable").tBodies[0];
+  tb.innerHTML = "";
+  for (const w of rom) {
+    const tr = tb.insertRow();
+    tr.id = "w" + w.addr;
+    const s = scale[w.pitch];
+    const cells = w.pitch === START_CODE
+      ? ["w" + String(w.addr).padStart(2, "0"), w.bits, w.pitch.toString(2).padStart(4, "0"), "START", "", "", "", w.song]
+      : ["w" + String(w.addr).padStart(2, "0"), w.bits, w.pitch.toString(2).padStart(4, "0"), s.note, DUR_NAMES[w.dur], s.n, (CLOCK / s.n).toFixed(1), w.song];
+    cells.forEach((c, i) => { const td = tr.insertCell(); td.textContent = c; if (i === 7) td.className = "song"; });
+  }
+  const sb = $("scaleTable").tBodies[0];
+  sb.innerHTML = "";
+  for (const k of Object.keys(scale).map(Number).sort((a, b) => a - b)) {
+    const s = scale[k], tr = sb.insertRow();
+    [k.toString(2).padStart(6, "0"), s.note, s.start, s.n, (CLOCK / s.n).toFixed(1)].forEach(c => tr.insertCell().textContent = c);
+  }
+}
+
+// Render the whole ROM as PCM at the chip clock rate: one sample = one clock tick.
+function renderBuffer() {
+  const eighthTicks = Math.round(CLOCK * $("tempo").value / 1000);
+  const gapTicks = $("gap").checked ? Math.round(eighthTicks / 8) : 0;
+  let total = 0;
+  for (const w of rom) if (w.pitch !== START_CODE) total += eighthTicks * (DUR_UNITS[w.dur] || 1);
+  const buf = ctx.createBuffer(1, Math.max(total, 1), CLOCK);
+  const data = buf.getChannelData(0);
+  schedule = [];
+  let t = 0;
+  let song = "";
+  for (const w of rom) {
+    if (w.song) song = w.song;
+    if (w.pitch === START_CODE) continue;
+    const n = scale[w.pitch].n;
+    const len = eighthTicks * (DUR_UNITS[w.dur] || 1);
+    schedule.push({ t: t / CLOCK, addr: w.addr, note: scale[w.pitch].note, song });
+    // N-tick divider: output high for the first half of each N-tick period.
+    for (let i = 0, c = 0; i < len; i++) {
+      data[t + i] = i < len - gapTicks ? (c < n / 2 ? 1 : -1) : 0;
+      if (++c >= n) c = 0;
+    }
+    t += len;
+  }
+  songLen = t / CLOCK;
+  return buf;
+}
+
+function play() {
+  stop();
+  ctx = ctx || new AudioContext();
+  ctx.resume();
+  gain = ctx.createGain();
+  gain.gain.value = $("vol").value / 100 * 0.5;
+  src = ctx.createBufferSource();
+  src.buffer = renderBuffer();
+  src.loop = $("loop").checked;
+  src.connect(gain).connect(ctx.destination);
+  src.onended = () => { if (src && !src.loop) stop(); };
+  startTime = ctx.currentTime + 0.05;
+  src.start(startTime);
+  $("state").textContent = "playing";
+  tick();
+}
+
+function stop() {
+  if (src) { src.onended = null; try { src.stop(); } catch (e) {} src.disconnect(); src = null; }
+  cancelAnimationFrame(raf);
+  document.querySelectorAll("tr.cur").forEach(r => r.classList.remove("cur"));
+  $("led").classList.remove("on");
+  $("state").textContent = "stopped";
+  $("now").innerHTML = "&nbsp;";
+  drawScope(null);
+}
+
+let lastAddr = -1;
+function tick() {
+  if (!src) return;
+  let pos = ctx.currentTime - startTime;
+  if (pos >= 0) {
+    if (src.loop) pos %= songLen;
+    let i = schedule.length - 1;
+    while (i > 0 && schedule[i].t > pos) i--;
+    const s = schedule[i];
+    if (s.addr !== lastAddr) {
+      document.querySelectorAll("tr.cur").forEach(r => r.classList.remove("cur"));
+      const row = $("w" + s.addr);
+      row.classList.add("cur");
+      row.scrollIntoView({ block: "nearest" });
+      lastAddr = s.addr;
+      $("now").textContent = s.song + "  -  w" + String(s.addr).padStart(2, "0") + "  " + s.note;
+      drawScope(scale[rom[s.addr].pitch].n);
+    }
+    $("led").classList.toggle("on", Math.floor(pos * 8) % 2 === 0);
+  }
+  raf = requestAnimationFrame(tick);
+}
+
+function drawScope(n) {
+  const c = $("scope"), g = c.getContext("2d");
+  g.clearRect(0, 0, c.width, c.height);
+  g.strokeStyle = "#7fe07f";
+  g.beginPath();
+  if (!n) { g.moveTo(0, 40); g.lineTo(c.width, 40); g.stroke(); return; }
+  const ticks = 300, px = c.width / ticks;
+  let y0 = null;
+  for (let i = 0, k = 0; i < ticks; i++) {
+    const y = k < n / 2 ? 15 : 65;
+    if (y0 === null) g.moveTo(0, y); else if (y !== y0) g.lineTo(i * px, y);
+    g.lineTo((i + 1) * px, y);
+    y0 = y;
+    if (++k >= n) k = 0;
+  }
+  g.stroke();
+  g.fillStyle = "#6c7462";
+  g.fillText("N = " + n + " ticks   f = " + (CLOCK / n).toFixed(1) + " Hz   (300 ticks shown)", 6, 12);
+}
+
+function load(text) {
+  const r = parse(text);
+  rom = r.words; scale = r.sc;
+  renderTables();
+}
+
+$("play").onclick = play;
+$("stop").onclick = stop;
+$("tempo").oninput = () => { $("tempoVal").textContent = $("tempo").value; };
+$("tempo").onchange = () => { if (src) play(); };
+$("gap").onchange = () => { if (src) play(); };
+$("loop").onchange = () => { if (src) src.loop = $("loop").checked; };
+$("vol").oninput = () => { if (gain) gain.gain.value = $("vol").value / 100 * 0.5; };
+function loadAndPlay() {
+  try { stop(); load($("dump").value); $("loadMsg").textContent = "Loaded " + rom.length + " words."; $("loadMsg").className = ""; play(); }
+  catch (e) { $("loadMsg").textContent = e.message; $("loadMsg").className = "err"; }
+}
+$("load").onclick = loadAndPlay;
+$("dump").addEventListener("paste", () => setTimeout(loadAndPlay, 0));
+
+const text = $("romText").textContent;
+load(text);
+DEFAULT_SCALE = Object.assign({}, scale);
+$("reset").onclick = () => { $("dump").value = text.replace(/^\n/, ""); loadAndPlay(); };
+$("dump").value = text.replace(/^\n/, "");
+drawScope(null);
+</script>
+</body>
+</html>
